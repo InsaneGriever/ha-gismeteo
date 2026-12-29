@@ -8,13 +8,16 @@ For more details about this platform, please refer to the documentation at
 https://github.com/Limych/ha-gismeteo/
 """
 
+from __future__ import annotations
+
 import logging
+from asyncio import timeout
 from functools import cached_property
+from typing import Any
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
-from aiohttp import ClientConnectorError
-from async_timeout import timeout
+from aiohttp import ClientError
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import (
     CONF_API_KEY,
@@ -26,14 +29,12 @@ from homeassistant.const import (
     CONF_SHOW_ON_MAP,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import STORAGE_DIR
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
-    _DataT,
 )
 
 from .api import ApiError, GismeteoApiClient
@@ -48,7 +49,6 @@ from .const import (
     DOMAIN_YAML,
     PLATFORMS,
     STARTUP_MESSAGE,
-    UNDO_UPDATE_LISTENER,
     UPDATE_INTERVAL,
 )
 
@@ -122,63 +122,48 @@ def _get_api_client(
 
 
 async def _async_get_coordinator(
-    hass: HomeAssistant, unique_id: str | None, config: dict
-) -> DataUpdateCoordinator:
-    """Prepare update coordinator instance."""
-    gismeteo = _get_api_client(hass, config)
-    await gismeteo.async_update_location()
-
-    coordinator = GismeteoDataUpdateCoordinator(hass, unique_id, gismeteo)
-    await coordinator.async_refresh()
-
-    if not coordinator.last_update_success:
-        raise ConfigEntryNotReady
-
+    hass: HomeAssistant, entry: ConfigEntry, unique_id: str, config: ConfigType | None
+) -> GismeteoDataUpdateCoordinator:
+    """Prepare a coordinator and fetch its first forecast."""
+    coordinator = GismeteoDataUpdateCoordinator(
+        hass, unique_id, _get_api_client(hass, config), config_entry=entry
+    )
+    await coordinator.async_config_entry_first_refresh()
     return coordinator
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Gismeteo as config entry."""
+    """Set up Gismeteo as a config entry."""
     if entry.source == SOURCE_IMPORT:
-        # Setup from configuration.yaml
-        for uid, config in hass.data[DOMAIN_YAML].items():
-            coordinator = await _async_get_coordinator(hass, uid, config)
-            hass.data[DOMAIN][uid] = {
-                COORDINATOR: coordinator,
-            }
-
-        undo_listener = entry.add_update_listener(update_listener)
-        hass.data[DOMAIN][entry.entry_id] = {
-            UNDO_UPDATE_LISTENER: undo_listener,
+        yaml_config = hass.data.get(DOMAIN_YAML, {})
+        if not yaml_config:
+            return False
+        coordinators = {
+            uid: {COORDINATOR: await _async_get_coordinator(hass, entry, uid, config)}
+            for uid, config in yaml_config.items()
         }
-
+        hass.data[DOMAIN].update(coordinators)
+        hass.data[DOMAIN][entry.entry_id] = {}
     else:
-        # Setup from config entry
-        config = entry.data.copy()  # type: ConfigType
-        config.update(entry.options)
+        config = {**entry.data, **entry.options}
+        coordinator = await _async_get_coordinator(hass, entry, entry.entry_id, config)
+        hass.data[DOMAIN][entry.entry_id] = {COORDINATOR: coordinator}
 
-        coordinator = await _async_get_coordinator(hass, entry.entry_id, config)
-        undo_listener = entry.add_update_listener(update_listener)
-        hass.data[DOMAIN][entry.entry_id] = {
-            COORDINATOR: coordinator,
-            UNDO_UPDATE_LISTENER: undo_listener,
-        }
-
+    entry.async_on_unload(entry.add_update_listener(update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
 
-    hass.data[DOMAIN][entry.entry_id][UNDO_UPDATE_LISTENER]()
-
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
-
-    return unload_ok
+    hass.data[DOMAIN].pop(entry.entry_id, None)
+    if entry.source == SOURCE_IMPORT:
+        for uid in hass.data.get(DOMAIN_YAML, {}):
+            hass.data[DOMAIN].pop(uid, None)
+    return True
 
 
 async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -186,14 +171,25 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-class GismeteoDataUpdateCoordinator(DataUpdateCoordinator):
+class GismeteoDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Class to manage fetching Gismeteo data API."""
 
     def __init__(
-        self, hass: HomeAssistant, unique_id: str | None, gismeteo: GismeteoApiClient
+        self,
+        hass: HomeAssistant,
+        unique_id: str | None,
+        gismeteo: GismeteoApiClient,
+        *,
+        config_entry: ConfigEntry | None = None,
     ) -> None:
         """Initialize."""
-        super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=UPDATE_INTERVAL)
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=DOMAIN,
+            update_interval=UPDATE_INTERVAL,
+        )
 
         self.gismeteo = gismeteo
         self._unique_id = unique_id
@@ -203,12 +199,12 @@ class GismeteoDataUpdateCoordinator(DataUpdateCoordinator):
         """Return a unique ID."""
         return self._unique_id
 
-    async def _async_update_data(self) -> _DataT:
+    async def _async_update_data(self) -> dict[str, Any]:
         """Update data via library."""
         try:
             async with timeout(10):
                 await self.gismeteo.async_update()
-        except (ApiError, ClientConnectorError) as error:
+        except (ApiError, ClientError) as error:
             raise UpdateFailed(error) from error
         else:
             return self.gismeteo.current_data

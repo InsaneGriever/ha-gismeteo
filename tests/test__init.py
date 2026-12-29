@@ -3,17 +3,17 @@
 # pylint: disable=redefined-outer-name
 from unittest.mock import patch
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry, load_fixture
-
-from custom_components.gismeteo import deslugify
-from custom_components.gismeteo.api import ApiError, GismeteoApiClient
-from custom_components.gismeteo.const import DOMAIN, DOMAIN_YAML
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.components.weather import DOMAIN as WEATHER_DOMAIN
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 
+from custom_components.gismeteo import deslugify
+from custom_components.gismeteo.api import ApiError, GismeteoApiClient
+from custom_components.gismeteo.const import DOMAIN, DOMAIN_YAML
+
+from . import MockConfigEntry, load_fixture
 from .const import (
     TEST_CONFIG,
     TEST_CONFIG_OPTIONS,
@@ -79,6 +79,23 @@ async def test_async_setup_entry(hass: HomeAssistant, gismeteo_api):
     state = hass.states.get(f"{SENSOR_DOMAIN}.home_condition")
     assert state is not None
     assert state.state == "snowy"
+
+
+async def test_forecast_action(hass: HomeAssistant, gismeteo_api):
+    """Home Assistant exposes both forecasts with ISO timestamps."""
+    await async_init_integration(hass)
+    entity_id = "weather.home"
+    for forecast_type in ("hourly", "daily"):
+        response = await hass.services.async_call(
+            "weather",
+            "get_forecasts",
+            {"entity_id": entity_id, "type": forecast_type},
+            blocking=True,
+            return_response=True,
+        )
+        forecast = response[entity_id]["forecast"]
+        assert forecast
+        assert all(isinstance(item["datetime"], str) for item in forecast)
 
 
 async def test_async_setup_entry_yaml(hass: HomeAssistant, gismeteo_api):

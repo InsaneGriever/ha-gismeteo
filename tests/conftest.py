@@ -10,30 +10,43 @@
 # Fixtures that are defined in conftest.py are available across all tests. You can also
 # define fixtures within a particular test file to scope them locally.
 #
-# pytest_homeassistant_custom_component provides some fixtures that are provided by
-# Home Assistant core. You can find those fixture definitions here:
-# https://github.com/MatthewFlamm/pytest-homeassistant-custom-component/blob/master/pytest_homeassistant_custom_component/common.py
-#
-# See here for more info: https://docs.pytest.org/en/latest/fixture.html (note that
-# pytest includes fixtures OOB which you can use as defined on this page)
 import asyncio
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import load_fixture
-
-from custom_components.gismeteo import GismeteoApiClient
+from aiohttp import ClientSession
+from homeassistant import bootstrap, loader
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-pytest_plugins = "pytest_homeassistant_custom_component"  # pylint: disable=invalid-name
+from custom_components.gismeteo import GismeteoApiClient
+
+from . import load_fixture
 
 
-# This fixture enables loading custom integrations in all tests.
-# Remove to enable selective use of this fixture
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Automatically enable loading custom integrations in all tests."""
-    yield
+@pytest.fixture
+async def hass(tmp_path, monkeypatch):
+    """Start an isolated Home Assistant using the installed Core."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    instance = HomeAssistant(str(tmp_path))
+    instance.config.skip_pip = True
+    loader.async_setup(instance)
+    try:
+        assert await bootstrap.async_from_config_dict({}, instance) is instance
+        await instance.async_start()
+        async with ClientSession() as session:
+            with patch(
+                "custom_components.gismeteo.async_get_clientsession",
+                return_value=session,
+            ):
+                yield instance
+    finally:
+        for entry in instance.config_entries.async_entries("gismeteo"):
+            if entry.state is ConfigEntryState.LOADED:
+                await instance.config_entries.async_unload(entry.entry_id)
+        await instance.async_stop(force=True)
 
 
 # This fixture is used to prevent HomeAssistant from attempting to create and dismiss persistent
@@ -60,10 +73,10 @@ def gismeteo_api():
     def mock_data(*args, **kwargs):
         return (
             location_data
-            if args[0].find("/cities/") >= 0
+            if "/cities/" in args[0]
             else (
                 forecast_data
-                if args[0].find("/forecast/") >= 0
+                if "/forecast/" in args[0]
                 else forecast_parsed_data
             )
         )

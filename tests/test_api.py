@@ -1,5 +1,6 @@
 # pylint: disable=protected-access,redefined-outer-name
 """Tests for Gismeteo integration."""
+
 from datetime import datetime
 from http import HTTPStatus
 from typing import Any
@@ -27,7 +28,6 @@ from homeassistant.components.weather import (
 )
 from homeassistant.const import ATTR_ID
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import load_fixture
 
 from custom_components.gismeteo.api import (
     ApiError,
@@ -45,6 +45,8 @@ from custom_components.gismeteo.const import (
     CONDITION_FOG_CLASSES,
     ForecastMode,
 )
+
+from . import load_fixture
 
 LATITUDE = 52.0677904
 LONGITUDE = 19.4795644
@@ -225,158 +227,104 @@ async def test_async_get_parsed(gismeteo_api):
 
         expected_data = {
             datetime(2021, 2, 21, tzinfo=TZ180): {
-                "geomagnetic": "7",
-                "humidity": "61",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "2",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0,3",
                 "radiation": "2",
                 "roadcondition": "Сухая дорога",
-                "wind-direction": "С",  # noqa: RUF001
-                "wind-gust": "–",  # noqa: RUF001
-                "wind-speed": "2",
             },
             datetime(2021, 2, 22, tzinfo=TZ180): {
-                "geomagnetic": "6",
-                "humidity": "51",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "2",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "4",
                 "roadcondition": "Сухая дорога",
-                "wind-direction": "С",  # noqa: RUF001
                 "wind-gust": "4",
-                "wind-speed": "1",
             },
             datetime(2021, 2, 23, tzinfo=TZ180): {
-                "geomagnetic": "4",
-                "humidity": "51",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "2",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "3",
                 "roadcondition": "Сухая дорога",
-                "wind-direction": "СЗ",  # noqa: RUF001
                 "wind-gust": "4",
-                "wind-speed": "1",
             },
             datetime(2021, 2, 24, tzinfo=TZ180): {
-                "geomagnetic": "2",
-                "humidity": "48",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "1",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "5",
                 "roadcondition": "Сухая дорога",
-                "wind-direction": "СЗ",  # noqa: RUF001
                 "wind-gust": "4",
-                "wind-speed": "1",
             },
             datetime(2021, 2, 25, tzinfo=TZ180): {
-                "geomagnetic": "2",
-                "humidity": "48",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "1",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "7",
                 "roadcondition": "Нет данных",
-                "wind-direction": "СЗ",  # noqa: RUF001
                 "wind-gust": "4",
-                "wind-speed": "1",
             },
             datetime(2021, 2, 26, tzinfo=TZ180): {
-                "geomagnetic": "2",
-                "humidity": "65",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "3",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "5,9",
                 "radiation": "1",
                 "roadcondition": "Нет данных",
-                "wind-direction": "С",  # noqa: RUF001
                 "wind-gust": "4",
-                "wind-speed": "1",
             },
             datetime(2021, 2, 27, tzinfo=TZ180): {
-                "geomagnetic": "2",
-                "humidity": "66",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "2",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "7",
                 "roadcondition": "Нет данных",
-                "wind-direction": "С",  # noqa: RUF001
                 "wind-gust": "6",
-                "wind-speed": "2",
             },
             datetime(2021, 2, 28, tzinfo=TZ180): {
-                "geomagnetic": "2",
-                "humidity": "56",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
                 "pollen-birch": "0",
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "7",
                 "roadcondition": "Нет данных",
-                "wind-direction": "СЗ",  # noqa: RUF001
                 "wind-gust": "3",
-                "wind-speed": "1",
             },
             datetime(2021, 3, 1, tzinfo=TZ180): {
-                "geomagnetic": "2",
-                "humidity": "55",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
-                "pollen-birch": "–",  # noqa: RUF001
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "6",
                 "roadcondition": "Нет данных",
-                "wind-direction": "СЗ",  # noqa: RUF001
                 "wind-gust": "4",
-                "wind-speed": "2",
             },
             datetime(2021, 3, 2, tzinfo=TZ180): {
-                "geomagnetic": "2",
-                "humidity": "54",
-                "icon-snow": "–",  # noqa: RUF001
-                "icon-tooltip": None,
-                "pollen-birch": "–",  # noqa: RUF001
-                "pollen-grass": "–",  # noqa: RUF001
-                "pollen-ragweed": "–",  # noqa: RUF001
-                "precipitation-bars": "0",
                 "radiation": "6",
                 "roadcondition": "Нет данных",
-                "wind-direction": "З",  # noqa: RUF001
                 "wind-gust": "5",
-                "wind-speed": "2",
             },
         }
 
         assert data == expected_data
+
+
+async def test_modern_html_and_optional_failure():
+    """Read wind speed attributes and keep XML forecasts when pages fail."""
+    with patch.object(
+        GismeteoApiClient,
+        "_async_get_data",
+        side_effect=[
+            load_fixture("forecast.xml"),
+            ApiError("HTTP 403"),
+            '<div class="widget-row" data-row="wind"><div class="row-item">'
+            '<div class="wind-gust"><speed-value from-unit="ms" value="8">'
+            "</speed-value></div></div></div>",
+        ],
+    ):
+        async with ClientSession() as session:
+            api = GismeteoApiClient(session, location_key=LOCATION_KEY)
+            parsed = await api.async_get_parsed()
+            assert next(iter(parsed.values()))["wind-gust"] == "8"
+
+    with patch.object(
+        GismeteoApiClient,
+        "_async_get_data",
+        side_effect=[
+            load_fixture("forecast.xml"),
+            ApiError("HTTP 403"),
+            TimeoutError(),
+        ],
+    ):
+        async with ClientSession() as session:
+            api = GismeteoApiClient(session, location_key=LOCATION_KEY)
+            assert await api.async_update()
+            with patch.object(dt_util, "now", return_value=MOCK_NOW):
+                forecast = api.forecast()
+            assert forecast
+            assert all(isinstance(item["datetime"], str) for item in forecast)
+            assert any(
+                item.get("native_wind_gust_speed") is not None for item in forecast
+            )
 
 
 async def init_gismeteo(
@@ -432,6 +380,7 @@ async def test_api_init():
         "native_pressure": 746,
         "humidity": 86,
         "native_wind_speed": 3,
+        "native_wind_gust_speed": None,
         "wind_bearing": 5,
         "cloud_coverage": 3,
         "precipitation_type": 2,
@@ -671,7 +620,7 @@ async def test_wind_gust_speed():
     assert gismeteo.wind_gust_speed(gismeteo.current_data) is None
 
     assert gismeteo.wind_gust_speed(gismeteo.forecast_data(0)) is None
-    assert gismeteo.wind_gust_speed(gismeteo.forecast_data(3)) == 4
+    assert gismeteo.wind_gust_speed(gismeteo.forecast_data(3)) == 6
 
 
 async def test_wind_speed():

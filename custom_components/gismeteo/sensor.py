@@ -7,9 +7,9 @@ For more details about this platform, please refer to the documentation at
 https://github.com/Limych/ha-gismeteo/
 """
 
+import logging
 from datetime import date, datetime
 from decimal import Decimal
-import logging
 
 from homeassistant.components.sensor import (
     PLATFORM_SCHEMA,
@@ -137,11 +137,12 @@ class GismeteoSensor(GismeteoEntity, SensorEntity):
     def native_value(self) -> StateType | date | datetime | Decimal:
         """Return the value reported by the sensor."""
         try:
-
             if self._day is None:
                 res = getattr(self._gismeteo, self.entity_description.key)()
             else:
                 forecast = self._gismeteo.forecast_data(self._day, ForecastMode.DAILY)
+                if not forecast:
+                    return None
                 if self.entity_description.key == ATTR_FORECAST_CONDITION:
                     res = getattr(self._gismeteo, self.entity_description.key)(
                         forecast, ForecastMode.DAILY

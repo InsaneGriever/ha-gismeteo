@@ -10,6 +10,7 @@ https://github.com/Limych/ha-gismeteo/
 
 import logging
 import math
+from asyncio import timeout, to_thread
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from enum import Enum
@@ -17,8 +18,9 @@ from http import HTTPStatus
 from typing import Any, Final
 
 import defusedxml.ElementTree as ETree
-from aiohttp import ClientSession
+from aiohttp import ClientError, ClientSession
 from bs4 import BeautifulSoup
+from defusedxml.common import DefusedXmlException
 from homeassistant.components.weather import (
     ATTR_CONDITION_CLEAR_NIGHT,
     ATTR_CONDITION_CLOUDY,
@@ -75,7 +77,7 @@ from .const import (
     CONDITION_FOG_CLASSES,
     ENDPOINT_URL,
     PARSED_UPDATE_INTERVAL,
-    PARSER_URL_FORMAT,
+    PARSER_URLS,
     PARSER_USER_AGENT,
     PRECIPITATION_AMOUNT,
     ForecastMode,
@@ -229,13 +231,11 @@ class GismeteoApiClient:
         method: _GettingMethod = _GettingMethod.REGULAR,
     ) -> str:
         """Retreive data from Gismeteo API and cache results."""
-        _LOGGER.debug("Requesting URL %s", url)
 
         if self._cache and cache_fname is not None:
             cache_fname += ".xml"
-            if self._cache.is_cached(cache_fname):
-                _LOGGER.debug("Cached response used")
-                return await self._cache.async_read_cache(cache_fname)
+            if (cached := await self._cache.async_read_cache(cache_fname)) is not None:
+                return cached
 
         headers = {}
         if method is _GettingMethod.AS_BROWSER:
@@ -245,7 +245,6 @@ class GismeteoApiClient:
             if resp.status != HTTPStatus.OK:
                 msg = f"Invalid response from Gismeteo API: {resp.status}"
                 raise ApiError(msg)
-            _LOGGER.debug("Data retrieved from %s, status: %s", url, resp.status)
             data = await resp.text()
 
         if self._cache and cache_fname is not None and data:
@@ -268,11 +267,22 @@ class GismeteoApiClient:
         try:
             xml = ETree.fromstring(response)
             item = xml.find("item")
-            self._attributes[ATTR_ID] = self._get(item, "id", int)
-            self._latitude = self._get(item, "lat", float)
-            self._longitude = self._get(item, "lng", float)
+            location_id = self._get(item, "id", int)
+            latitude = self._get(item, "lat", float)
+            longitude = self._get(item, "lng", float)
+            if not location_id or not self._valid_coordinates(latitude, longitude):
+                raise ValueError("Missing or invalid location")
+            self._attributes[ATTR_ID] = location_id
+            self._latitude = latitude
+            self._longitude = longitude
 
-        except (ETree.ParseError, TypeError, AttributeError) as ex:
+        except (
+            ETree.ParseError,
+            DefusedXmlException,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ) as ex:
             msg = "Can't retrieve location data! Invalid server response."
             raise ApiError(msg) from ex
 
@@ -289,40 +299,77 @@ class GismeteoApiClient:
 
         return await self._async_get_data(url, cache_fname)
 
-    async def async_get_parsed(self) -> dict[str, Any]:
+    async def async_get_parsed(
+        self, forecast: str | None = None
+    ) -> dict[datetime, Any]:
         """Retrieve data from Gismeteo main site."""
-        forecast = await self.async_get_forecast()
+        if forecast is None:
+            forecast = await self.async_get_forecast()
         location = ETree.fromstring(forecast).find("location")
-        location_uri = str(location.get("nowcast_url")).strip("/")[8:]
+        if location is None or not (nowcast_url := location.get("nowcast_url")):
+            return {}
+        location_uri = nowcast_url.strip("/").removeprefix("nowcast-")
         tzone = int(location.get("tzone"))
         today = self._get_utime(location.get("cur_time")[:10], tzone)
 
-        data = {}
-        url = PARSER_URL_FORMAT.format(location_uri)
-        cache_fname = f"forecast_parsed_{self.attributes[ATTR_ID]}"
+        extras: dict[datetime, Any] = {}
+        for index, template in enumerate(PARSER_URLS):
+            try:
+                async with timeout(2):
+                    response = await self._async_get_data(
+                        template.format(location_uri),
+                        f"forecast_parsed_{index}_{self.attributes[ATTR_ID]}",
+                        method=_GettingMethod.AS_BROWSER,
+                    )
+                    data = await to_thread(self._parse_extra_forecast, response, today)
+            except (ApiError, ClientError, TimeoutError) as error:
+                _LOGGER.debug(
+                    "Optional weather page unavailable: %s", type(error).__name__
+                )
+                continue
+            for day, metrics in data.items():
+                values = extras.setdefault(day, {})
+                for key, value in metrics.items():
+                    values.setdefault(key, value)
+        return extras
 
-        response = await self._async_get_data(
-            url, cache_fname, method=_GettingMethod.AS_BROWSER
-        )
-
+    @staticmethod
+    def _parse_extra_forecast(response: str, today: datetime) -> dict[datetime, Any]:
+        """Extract optional daily metrics from the weather page."""
+        data: dict[datetime, Any] = {}
         parser = BeautifulSoup(response, "html.parser")
 
-        try:
-            for row in parser.find_all("div", {"class": "widget-row"}):
-                if "data-row" not in row.attrs:
-                    continue
-                metric = row["data-row"]
-                for day, row_data in enumerate(
-                    row.find_all("div", {"class": "row-item"})
-                ):
-                    ts = today + timedelta(days=day)
-                    data.setdefault(ts, {})
-                    data[ts][metric] = next(row_data.stripped_strings, None)
+        for row in parser.select(".widget-row[data-row]"):
+            metric = row["data-row"]
+            if metric not in {
+                "wind-gust",
+                "wind",
+                "radiation",
+                "roadcondition",
+                "pollen-birch",
+                "pollen-grass",
+                "pollen-ragweed",
+            }:
+                continue
+            for day, cell in enumerate(row.select(".row-item")):
+                if metric in {"wind-gust", "wind"}:
+                    selector = (
+                        "speed-value[value]"
+                        if metric == "wind-gust"
+                        else ".wind-gust speed-value[value]"
+                    )
+                    if (speed := cell.select_one(selector)) is not None:
+                        data.setdefault(today + timedelta(days=day), {})[
+                            "wind-gust"
+                        ] = speed["value"]
+                        continue
+                    if metric == "wind":
+                        continue
+                value = next(cell.stripped_strings, None)
+                if value not in (None, "—", "–", "-"):
+                    data.setdefault(today + timedelta(days=day), {})[metric] = value
 
-        except AttributeError:  # pragma: no cover
-            return {}
-        else:
-            return data
+        return data
 
     @staticmethod
     def _get(var: dict, k: str, func: Callable | None = None) -> StateType:
@@ -363,7 +410,7 @@ class GismeteoApiClient:
         pr_int = src.get(ATTR_FORECAST_PRECIPITATION_INTENSITY)
         if src.get(ATTR_FORECAST_IS_STORM):
             cond = ATTR_CONDITION_LIGHTNING  # Lightning/ thunderstorms
-            if pr_type != 0:
+            if pr_type:
                 cond = (
                     ATTR_CONDITION_LIGHTNING_RAINY  # Lightning/ thunderstorms and rain
                 )
@@ -375,7 +422,7 @@ class GismeteoApiClient:
             cond = ATTR_CONDITION_SNOWY  # Snow
         elif pr_type == 3:  # noqa: PLR2004
             cond = ATTR_CONDITION_SNOWY_RAINY  # Snow and Rain
-        elif self.wind_speed(src) > 10.8:  # noqa: PLR2004
+        elif (self.wind_speed(src) or 0) > 10.8:  # noqa: PLR2004
             if cond == ATTR_CONDITION_CLOUDY:
                 cond = ATTR_CONDITION_WINDY_VARIANT  # Wind and clouds
             else:
@@ -429,13 +476,13 @@ class GismeteoApiClient:
     def wind_bearing(self, src: dict | None = None) -> float | str | None:
         """Return the wind bearing."""
         src = src or self._current
-        bearing = int(src.get(ATTR_FORECAST_WIND_BEARING, 0))
+        bearing = src.get(ATTR_FORECAST_WIND_BEARING) or 0
         return (bearing - 1) * 45 if bearing > 0 else None
 
     def wind_bearing_label(self, src: dict | None = None) -> str | None:
         """Return the wind bearing."""
         src = src or self._current
-        bearing = int(src.get(ATTR_FORECAST_WIND_BEARING, 0))
+        bearing = src.get(ATTR_FORECAST_WIND_BEARING) or 0
         try:
             return {
                 0: None,
@@ -504,7 +551,9 @@ class GismeteoApiClient:
         return (
             50
             if cloudiness == 101  # noqa: PLR2004
-            else int(cloudiness * 100 / 3) if cloudiness is not None else None
+            else int(cloudiness * 100 / 3)
+            if cloudiness is not None
+            else None
         )
 
     def rain_amount(self, src: dict | None = None) -> float | None:
@@ -595,16 +644,17 @@ class GismeteoApiClient:
             data = {
                 k: v
                 for k, v in {
-                    ATTR_FORECAST_TIME: fc_time,
+                    ATTR_FORECAST_TIME: dt_util.as_utc(fc_time).isoformat(),
                     ATTR_FORECAST_IS_DAYTIME: i.get(ATTR_FORECAST_IS_DAYTIME),
                     ATTR_FORECAST_CONDITION: self.condition(i, mode),
                     ATTR_FORECAST_NATIVE_APPARENT_TEMP: self.apparent_temperature(i),
                     ATTR_FORECAST_NATIVE_TEMP: self.temperature(i),
                     ATTR_FORECAST_NATIVE_PRESSURE: self.pressure(i),
                     ATTR_FORECAST_HUMIDITY: self.humidity(i),
+                    ATTR_FORECAST_CLOUD_COVERAGE: self.cloud_coverage(i),
                     ATTR_FORECAST_WIND_BEARING: self.wind_bearing(i),
                     ATTR_FORECAST_WIND_BEARING_LABEL: self.wind_bearing_label(i),
-                    ATTR_FORECAST_NATIVE_WIND_GUST_SPEED: self.wind_speed(i),
+                    ATTR_FORECAST_NATIVE_WIND_GUST_SPEED: self.wind_gust_speed(i),
                     ATTR_FORECAST_NATIVE_WIND_SPEED: self.wind_speed(i),
                     ATTR_FORECAST_PRECIPITATION_TYPE: self.precipitation_type(i),
                     ATTR_FORECAST_NATIVE_PRECIPITATION: self.precipitation_amount(i),
@@ -647,9 +697,24 @@ class GismeteoApiClient:
         return dt_util.parse_datetime(local_date, raise_on_error=True)
 
     @Throttle(PARSED_UPDATE_INTERVAL)
-    async def async_update_parsed(self) -> None:
-        """Update parsed data."""
-        self._parsed = await self.async_get_parsed()
+    async def async_update_parsed(self, forecast: str | None = None) -> None:
+        """Update optional page data without invalidating the XML forecast."""
+        try:
+            async with timeout(4.5):
+                self._parsed = await self.async_get_parsed(forecast)
+        except (
+            ApiError,
+            ClientError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+            ETree.ParseError,
+            DefusedXmlException,
+            AttributeError,
+        ) as error:
+            _LOGGER.debug(
+                "Optional Gismeteo weather page unavailable: %s", type(error).__name__
+            )
 
     async def async_update(self) -> bool:
         """
@@ -665,7 +730,7 @@ class GismeteoApiClient:
             tzone = int(xml.find("location").get("tzone"))
             today = self._get_utime(current.get("valid"), tzone)
 
-            await self.async_update_parsed()
+            await self.async_update_parsed(response)
 
             self._current = {
                 ATTR_SUNRISE: datetime.fromtimestamp(
@@ -679,6 +744,9 @@ class GismeteoApiClient:
                 ATTR_FORECAST_NATIVE_PRESSURE: self._get(current_v, "p", int),
                 ATTR_FORECAST_HUMIDITY: self._get(current_v, "hum", int),
                 ATTR_FORECAST_NATIVE_WIND_SPEED: self._get(current_v, "ws", int),
+                ATTR_FORECAST_NATIVE_WIND_GUST_SPEED: self._get(
+                    current_v, "gust_speed", int
+                ),
                 ATTR_FORECAST_WIND_BEARING: self._get(current_v, "wd", int),
                 ATTR_FORECAST_CLOUD_COVERAGE: self._get(current_v, "cl", int),
                 ATTR_FORECAST_PRECIPITATION_TYPE: self._get(current_v, "pt", int),
@@ -686,7 +754,7 @@ class GismeteoApiClient:
                     current_v, "prflt", float
                 ),
                 ATTR_FORECAST_PRECIPITATION_INTENSITY: self._get(current_v, "pr", int),
-                ATTR_FORECAST_IS_STORM: (self._get(current_v, "ts") == 1),
+                ATTR_FORECAST_IS_STORM: (self._get(current_v, "ts", int) == 1),
                 ATTR_FORECAST_GEOMAGNETIC_FIELD: self._get(current_v, "grade", int),
                 ATTR_FORECAST_PHENOMENON: self._get(current_v, "ph", int),
                 ATTR_FORECAST_WATER_TEMPERATURE: self._get(current_v, "water_t", float),
@@ -717,6 +785,9 @@ class GismeteoApiClient:
                         or None,
                         ATTR_FORECAST_HUMIDITY: self._get(fc_v, "hum", int),
                         ATTR_FORECAST_NATIVE_WIND_SPEED: self._get(fc_v, "ws", int),
+                        ATTR_FORECAST_NATIVE_WIND_GUST_SPEED: self._get(
+                            fc_v, "gust_speed", int
+                        ),
                         ATTR_FORECAST_WIND_BEARING: self._get(fc_v, "wd", int),
                         ATTR_FORECAST_CLOUD_COVERAGE: self._get(fc_v, "cl", int),
                         ATTR_FORECAST_PRECIPITATION_TYPE: self._get(fc_v, "pt", int),
@@ -726,17 +797,18 @@ class GismeteoApiClient:
                         ATTR_FORECAST_PRECIPITATION_INTENSITY: self._get(
                             fc_v, "pr", int
                         ),
-                        ATTR_FORECAST_IS_STORM: (fc_v.get("ts") == 1),
+                        ATTR_FORECAST_IS_STORM: (self._get(fc_v, "ts", int) == 1),
                         ATTR_FORECAST_GEOMAGNETIC_FIELD: self._get(fc_v, "grade", int),
                     }
 
                     parsed = self._parsed.get(tstamp_day)
                     if parsed:
+                        if data[ATTR_FORECAST_NATIVE_WIND_GUST_SPEED] is None:
+                            data[ATTR_FORECAST_NATIVE_WIND_GUST_SPEED] = self._get(
+                                parsed, "wind-gust", int
+                            )
                         data.update(
                             {
-                                ATTR_FORECAST_NATIVE_WIND_GUST_SPEED: self._get(
-                                    parsed, "wind-gust", int
-                                ),
                                 ATTR_FORECAST_POLLEN_BIRCH: self._get(
                                     parsed, "pollen-birch", int
                                 ),
@@ -771,22 +843,26 @@ class GismeteoApiClient:
                     ATTR_FORECAST_NATIVE_PRESSURE: self._get(day, "p", int) or None,
                     ATTR_FORECAST_HUMIDITY: self._get(day, "hum", int),
                     ATTR_FORECAST_NATIVE_WIND_SPEED: self._get(day, "ws", int),
+                    ATTR_FORECAST_NATIVE_WIND_GUST_SPEED: self._get(
+                        day, "gust_speed", int
+                    ),
                     ATTR_FORECAST_WIND_BEARING: self._get(day, "wd", int),
                     ATTR_FORECAST_CLOUD_COVERAGE: self._get(day, "cl", int),
                     ATTR_FORECAST_PRECIPITATION_TYPE: self._get(day, "pt", int),
                     ATTR_FORECAST_PRECIPITATION_AMOUNT: self._get(day, "prflt", float),
                     ATTR_FORECAST_PRECIPITATION_INTENSITY: self._get(day, "pr", int),
-                    ATTR_FORECAST_IS_STORM: (self._get(day, "ts") == 1),
+                    ATTR_FORECAST_IS_STORM: (self._get(day, "ts", int) == 1),
                     ATTR_FORECAST_GEOMAGNETIC_FIELD: self._get(day, "grademax", int),
                 }
 
                 parsed = self._parsed.get(tstamp)
                 if parsed:
+                    if data[ATTR_FORECAST_NATIVE_WIND_GUST_SPEED] is None:
+                        data[ATTR_FORECAST_NATIVE_WIND_GUST_SPEED] = self._get(
+                            parsed, "wind-gust", int
+                        )
                     data.update(
                         {
-                            ATTR_FORECAST_NATIVE_WIND_GUST_SPEED: self._get(
-                                parsed, "wind-gust", int
-                            ),
                             ATTR_FORECAST_POLLEN_BIRCH: self._get(
                                 parsed, "pollen-birch", int
                             ),
@@ -805,7 +881,13 @@ class GismeteoApiClient:
 
                 self._forecast_daily.append(data)
 
-        except (ETree.ParseError, TypeError, AttributeError) as ex:
+        except (
+            ETree.ParseError,
+            DefusedXmlException,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ) as ex:
             msg = "Can't update weather data! Invalid server response."
             raise ApiError(msg) from ex
         else:
